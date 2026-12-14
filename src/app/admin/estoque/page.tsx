@@ -1,31 +1,16 @@
 import React from 'react';
 import { getDb } from '@/db';
 import { HelpBalloon } from '@/components/HelpBalloon';
-import { AdminStockActionsClient } from '@/components/AdminStockActionsClient';
-import { formatBRLFromCents, formatGramsAndKg } from '@/lib/format';
+import { AdminStockActionsClient, type SupplyItem } from '@/components/AdminStockActionsClient';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminEstoquePage() {
   const db = await getDb();
 
-  const supplies = await db.query<{
-    id: string;
-    sku: string;
-    name: string;
-    category: string;
-    material_type: string | null;
-    color_name: string | null;
-    purchase_unit: string;
-    consumption_unit: string;
-    conversion_factor: number;
-    stock_consumption_units: number;
-    reserved_consumption_units: number;
-    min_threshold_units: number;
-    cost_per_purchase_unit_cents: number;
-    cost_per_consumption_unit_cents: string;
-    supplier_name: string | null;
-  }>('SELECT * FROM inventory_supplies ORDER BY id ASC');
+  const supplies = await db.query<SupplyItem>(
+    'SELECT * FROM inventory_supplies ORDER BY name ASC'
+  );
 
   const balances = await db.query<{
     id: string;
@@ -54,7 +39,14 @@ export default async function AdminEstoquePage() {
     reason: string;
     actor_name: string;
     created_at: string;
-  }>('SELECT * FROM inventory_movements ORDER BY created_at DESC LIMIT 12');
+    consumption_unit: string | null;
+  }>(
+    `SELECT im.*, s.consumption_unit
+     FROM inventory_movements im
+     LEFT JOIN inventory_supplies s ON s.id = im.supply_id
+     ORDER BY im.created_at DESC
+     LIMIT 20`
+  );
 
   return (
     <div className="space-y-8">
@@ -64,86 +56,17 @@ export default async function AdminEstoquePage() {
             RBS Operações → Estoque Multi-Local & Insumos 3D
           </span>
           <h1 className="mt-1 text-2xl font-black text-[#24232A] sm:text-3xl">
-            Produtos Acabados, Filamentos (kg → g), Reservas, Consignação e Comodato
+            Estoque de Insumos, Compras, Produtos Acabados e Consignação
           </h1>
           <p className="mt-1 text-xs text-[#5A5863]">
-            Autoridade única de saldo por SKU e local. Bobinas compradas em quilos (kg) e consumidas em gramas (g) nas impressoras.
+            Cadastre, edite e gerencie filamentos (kg → g), resinas (L → ml), embalagens e acessórios, registre compras integradas ao Financeiro e acompanhe saldos por local.
           </p>
         </div>
         <HelpBalloon moduleSlug="estoque" />
       </div>
 
-      {/* Interactive Supply Purchase Form (1 kg -> +1,000 g) */}
+      {/* Interactive Supply Purchase + CRUD Manager + Supplies Table (Section 1) */}
       <AdminStockActionsClient supplies={supplies} />
-
-      {/* 1. Filaments, Resins & Packaging Supplies */}
-      <section className="rounded-3xl border border-[#E6E2DA] bg-white p-6">
-        <h2 className="text-base font-extrabold text-[#24232A]">
-          1. Saldo de Insumos de Manufatura 3D (Filamentos em Gramas, Resinas em ml e Embalagens)
-        </h2>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-[#E6E2DA] text-[11px] text-[#5A5863] uppercase">
-                <th className="py-3 pr-3">SKU / Insumo</th>
-                <th className="py-3 pr-3">Conversão Compra→Consumo</th>
-                <th className="py-3 pr-3">Saldo Físico Total</th>
-                <th className="py-3 pr-3">Reservado (Fila)</th>
-                <th className="py-3 pr-3">Livre p/ Impressão</th>
-                <th className="py-3 pr-3">Custo Unitário</th>
-                <th className="py-3 text-right">Status Operacional</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E6E2DA] text-[#24232A]">
-              {supplies.map((s) => {
-                const freeUnits = s.stock_consumption_units - s.reserved_consumption_units;
-                const isCritical = s.stock_consumption_units <= s.min_threshold_units;
-                return (
-                  <tr key={s.id}>
-                    <td className="py-3.5 pr-3">
-                      <strong className="block text-[#24232A]">{s.name}</strong>
-                      <span className="font-mono text-[11px] text-[#6E6B78]">
-                        {s.sku} • {s.supplier_name}
-                      </span>
-                    </td>
-                    <td className="py-3.5 pr-3 text-[#5A5863]">
-                      1 {s.purchase_unit} = {s.conversion_factor} {s.consumption_unit}
-                    </td>
-                    <td className="py-3.5 pr-3 font-bold text-[#24232A]">
-                      {s.consumption_unit === 'g'
-                        ? formatGramsAndKg(s.stock_consumption_units)
-                        : `${s.stock_consumption_units} ${s.consumption_unit}`}
-                    </td>
-                    <td className="py-3.5 pr-3 text-amber-900">
-                      {s.reserved_consumption_units} {s.consumption_unit}
-                    </td>
-                    <td className="py-3.5 pr-3 font-extrabold text-emerald-800">
-                      {freeUnits} {s.consumption_unit}
-                    </td>
-                    <td className="py-3.5 pr-3 text-[#5A5863]">
-                      {formatBRLFromCents(s.cost_per_purchase_unit_cents)} / {s.purchase_unit}
-                      <span className="block text-[10px] text-[#6E6B78]">
-                        (R$ {(Number(s.cost_per_consumption_unit_cents) / 100).toFixed(3)} / {s.consumption_unit})
-                      </span>
-                    </td>
-                    <td className="py-3.5 text-right">
-                      {isCritical ? (
-                        <span className="rounded-md bg-rose-500/20 border border-rose-300 px-2.5 py-1 text-[10px] font-bold text-rose-800 uppercase">
-                          Estoque Crítico (&lt; {s.min_threshold_units}{s.consumption_unit})
-                        </span>
-                      ) : (
-                        <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-800 uppercase">
-                          Abastecido
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
 
       {/* 2. Authoritative Product Balances per Location (Internal vs. Consigned) */}
       <section className="rounded-3xl border border-[#E6E2DA] bg-white p-6">
@@ -202,25 +125,32 @@ export default async function AdminEstoquePage() {
           3. Kardex / Histórico Auditado de Movimentações de Estoque
         </h2>
         <div className="mt-4 space-y-2.5 text-xs">
-          {movements.map((m) => (
-            <div
-              key={m.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6E2DA] bg-[#FCFBF8] p-3.5"
-            >
-              <div>
-                <span className="rounded bg-[#F2EFE9] px-2 py-0.5 font-mono text-[10px] font-bold text-[#563487] uppercase">
-                  {m.movement_type}
-                </span>
-                <strong className="ml-2 text-[#24232A]">{m.reason}</strong>
-                <span className="block text-[11px] text-[#6E6B78]">
-                  Operador: {m.actor_name}
+          {movements.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D5CFC4] bg-[#FCFBF8] p-6 text-center text-[#5A5863]">
+              Nenhuma movimentação registrada ainda. Ao registrar compras ou ajustar saldos de insumos, o histórico aparecerá aqui automaticamente.
+            </div>
+          ) : (
+            movements.map((m) => (
+              <div
+                key={m.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6E2DA] bg-[#FCFBF8] p-3.5"
+              >
+                <div>
+                  <span className="rounded bg-[#F2EFE9] px-2 py-0.5 font-mono text-[10px] font-bold text-[#563487] uppercase">
+                    {m.movement_type}
+                  </span>
+                  <strong className="ml-2 text-[#24232A]">{m.reason}</strong>
+                  <span className="block text-[11px] text-[#6E6B78]">
+                    Operador: {m.actor_name}
+                  </span>
+                </div>
+                <span className="font-mono text-sm font-extrabold text-[#24232A]">
+                  Qtd: {Number(m.quantity).toLocaleString('pt-BR')}{' '}
+                  {m.item_type === 'supply' ? m.consumption_unit || 'un' : 'un'}
                 </span>
               </div>
-              <span className="font-mono text-sm font-extrabold text-[#24232A]">
-                Qtd: {m.quantity} {m.item_type === 'supply' ? 'g/un' : 'un'}
-              </span>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </section>
     </div>

@@ -34,21 +34,37 @@ export async function purchaseSupplyLot(
       throw new Error('Insumo não encontrado no cadastro de estoque.');
     }
     const sup = supRows[0];
+    const purchaseQty = Number(params.purchaseQty);
+    if (!Number.isFinite(purchaseQty) || purchaseQty <= 0) {
+      throw new Error('A quantidade comprada deve ser maior que zero.');
+    }
+    if (!Number.isFinite(params.unitPurchaseCostCents) || params.unitPurchaseCostCents < 0) {
+      throw new Error('O custo unitário de compra deve ser válido (zero ou positivo).');
+    }
+
     const conversionFactor = Math.max(1, Number(sup.conversion_factor || 1000));
-    const addedConsumptionUnits = Math.round(params.purchaseQty * conversionFactor);
-    const totalPayableCents = Math.round(params.purchaseQty * params.unitPurchaseCostCents);
+    const addedConsumptionUnits = Math.max(1, Math.round(purchaseQty * conversionFactor));
+    const totalPayableCents = Math.round(purchaseQty * params.unitPurchaseCostCents);
     const costPerConsumptionUnitCents = Number(
       (params.unitPurchaseCostCents / conversionFactor).toFixed(4)
     );
+    const trimmedSupplier = params.supplierName?.trim() || null;
 
     await tx.query(
       `UPDATE inventory_supplies
        SET stock_consumption_units = stock_consumption_units + $1,
            cost_per_purchase_unit_cents = $2,
            cost_per_consumption_unit_cents = $3,
+           supplier_name = COALESCE($4, supplier_name),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4`,
-      [addedConsumptionUnits, params.unitPurchaseCostCents, costPerConsumptionUnitCents, sup.id]
+       WHERE id = $5`,
+      [
+        addedConsumptionUnits,
+        params.unitPurchaseCostCents,
+        costPerConsumptionUnitCents,
+        trimmedSupplier,
+        sup.id,
+      ]
     );
 
     const finId = `fin-pay-sup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -67,8 +83,8 @@ export async function purchaseSupplyLot(
       [
         finId,
         entryCode,
-        `Compra de Insumo: ${params.purchaseQty} ${sup.purchase_unit} (${addedConsumptionUnits} ${sup.consumption_unit}) — ${sup.name}`,
-        params.supplierName || 'Fornecedor de Polímeros 3D',
+        `Compra de Insumo: ${purchaseQty} ${sup.purchase_unit} (${addedConsumptionUnits} ${sup.consumption_unit}) — ${sup.name}`,
+        trimmedSupplier || 'Fornecedor de Insumos 3D',
         sup.id,
         today,
         due,
@@ -91,7 +107,7 @@ export async function purchaseSupplyLot(
         addedConsumptionUnits,
         Math.round(costPerConsumptionUnitCents),
         finId,
-        `Entrada de ${params.purchaseQty} ${sup.purchase_unit} convertida em +${addedConsumptionUnits} ${sup.consumption_unit}`,
+        `Entrada de ${purchaseQty} ${sup.purchase_unit} (${sup.name}) convertida em +${addedConsumptionUnits} ${sup.consumption_unit}`,
         params.actorName || 'Admin RBS',
       ]
     );
@@ -103,11 +119,343 @@ export async function purchaseSupplyLot(
 
     return {
       supplyId: sup.id,
+      supplyName: sup.name,
+      purchaseUnit: sup.purchase_unit,
+      consumptionUnit: sup.consumption_unit,
       addedConsumptionUnits,
       newBalanceUnits: Number(updated[0]?.stock_consumption_units ?? 0),
       financialEntryId: finId,
       totalPayableCents,
     };
+  });
+}
+
+export interface SupplyRecord {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  material_type: string | null;
+  color_name: string | null;
+  purchase_unit: string;
+  consumption_unit: string;
+  conversion_factor: number;
+  stock_consumption_units: number;
+  reserved_consumption_units: number;
+  min_threshold_units: number;
+  cost_per_purchase_unit_cents: number;
+  cost_per_consumption_unit_cents: string | number;
+  supplier_name: string | null;
+  lead_time_days: number;
+}
+
+/**
+ * Creates a new manufacturing supply (filament, resin, packaging, hardware, consumable).
+ */
+export async function createSupply(
+  db: DatabaseAdapter,
+  params: {
+    sku?: string;
+    name: string;
+    category?: string;
+    materialType?: string | null;
+    colorName?: string | null;
+    purchaseUnit?: string;
+    consumptionUnit?: string;
+    conversionFactor?: number;
+    stockConsumptionUnits?: number;
+    minThresholdUnits?: number;
+    costPerPurchaseUnitCents?: number;
+    supplierName?: string | null;
+    leadTimeDays?: number;
+    actorName?: string;
+  }
+) {
+  return db.transaction(async (tx) => {
+    const name = String(params.name || '').trim();
+    if (!name) {
+      throw new Error('O nome do insumo é obrigatório.');
+    }
+
+    const category = String(params.category || 'filament').trim().slice(0, 40) || 'filament';
+    const catPrefix = category.slice(0, 3).toUpperCase();
+    const rawSku = String(params.sku || '').trim().toUpperCase();
+    const sku = (rawSku || `INS-${catPrefix}-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 64);
+
+    const existingSku = await tx.query<{ id: string }>(
+      'SELECT id FROM inventory_supplies WHERE UPPER(sku) = UPPER($1) LIMIT 1',
+      [sku]
+    );
+    if (existingSku.length > 0) {
+      throw new Error(`Já existe um insumo cadastrado com o SKU "${sku}".`);
+    }
+
+    const purchaseUnit = (String(params.purchaseUnit || 'kg').trim() || 'kg').slice(0, 24);
+    const consumptionUnit = (String(params.consumptionUnit || 'g').trim() || 'g').slice(0, 24);
+    const conversionFactor = Math.max(1, Math.round(Number(params.conversionFactor ?? 1000) || 1));
+    const stockConsumptionUnits = Math.max(0, Math.round(Number(params.stockConsumptionUnits ?? 0) || 0));
+    const minThresholdUnits = Math.max(0, Math.round(Number(params.minThresholdUnits ?? 0) || 0));
+    const costPerPurchaseUnitCents = Math.max(0, Math.round(Number(params.costPerPurchaseUnitCents ?? 0) || 0));
+    const costPerConsumptionUnitCents = Number(
+      (costPerPurchaseUnitCents / conversionFactor).toFixed(4)
+    );
+    const leadTimeDays = Math.max(0, Math.round(Number(params.leadTimeDays ?? 5) || 0));
+    const materialType = params.materialType ? String(params.materialType).trim().slice(0, 40) || null : null;
+    const colorName = params.colorName ? String(params.colorName).trim().slice(0, 80) || null : null;
+    const supplierName = params.supplierName ? String(params.supplierName).trim().slice(0, 140) || null : null;
+
+    const id = `sup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    await tx.query(
+      `INSERT INTO inventory_supplies (
+        id, sku, name, category, material_type, color_name,
+        purchase_unit, consumption_unit, conversion_factor,
+        stock_consumption_units, reserved_consumption_units, min_threshold_units,
+        cost_per_purchase_unit_cents, cost_per_consumption_unit_cents,
+        supplier_name, lead_time_days, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,$12,$13,$14,$15,CURRENT_TIMESTAMP)`,
+      [
+        id,
+        sku,
+        name.slice(0, 180),
+        category,
+        materialType,
+        colorName,
+        purchaseUnit,
+        consumptionUnit,
+        conversionFactor,
+        stockConsumptionUnits,
+        minThresholdUnits,
+        costPerPurchaseUnitCents,
+        costPerConsumptionUnitCents,
+        supplierName,
+        leadTimeDays,
+      ]
+    );
+
+    if (stockConsumptionUnits > 0) {
+      await tx.query(
+        `INSERT INTO inventory_movements (
+          id, item_type, supply_id, to_location_id, movement_type, quantity, unit_cost_cents,
+          reference_type, reference_id, reason, actor_name
+        ) VALUES ($1,'supply',$2,'loc-factory','inventory_adjustment',$3,$4,'supply_create',$5,$6,$7)`,
+        [
+          `mov-init-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id,
+          stockConsumptionUnits,
+          Math.round(costPerConsumptionUnitCents),
+          id,
+          `Saldo inicial no cadastro do insumo ${name} (+${stockConsumptionUnits} ${consumptionUnit})`,
+          params.actorName || 'Admin RBS',
+        ]
+      );
+    }
+
+    const created = await tx.query<SupplyRecord>(
+      'SELECT * FROM inventory_supplies WHERE id = $1 LIMIT 1',
+      [id]
+    );
+
+    return { supply: created[0] };
+  });
+}
+
+/**
+ * Updates an existing supply record. Logs an audit movement if stock balance is manually adjusted.
+ */
+export async function updateSupply(
+  db: DatabaseAdapter,
+  params: {
+    supplyId: string;
+    sku?: string;
+    name?: string;
+    category?: string;
+    materialType?: string | null;
+    colorName?: string | null;
+    purchaseUnit?: string;
+    consumptionUnit?: string;
+    conversionFactor?: number;
+    stockConsumptionUnits?: number;
+    minThresholdUnits?: number;
+    costPerPurchaseUnitCents?: number;
+    supplierName?: string | null;
+    leadTimeDays?: number;
+    actorName?: string;
+  }
+) {
+  return db.transaction(async (tx) => {
+    const existingRows = await tx.query<SupplyRecord>(
+      'SELECT * FROM inventory_supplies WHERE id = $1 LIMIT 1',
+      [params.supplyId]
+    );
+    if (existingRows.length === 0) {
+      throw new Error('Insumo não encontrado no cadastro de estoque.');
+    }
+    const existing = existingRows[0];
+
+    const name = params.name !== undefined ? String(params.name).trim() : existing.name;
+    if (!name) {
+      throw new Error('O nome do insumo não pode ficar vazio.');
+    }
+
+    const sku =
+      params.sku !== undefined && String(params.sku).trim()
+        ? String(params.sku).trim().toUpperCase().slice(0, 64)
+        : existing.sku;
+
+    if (sku.toUpperCase() !== existing.sku.toUpperCase()) {
+      const dup = await tx.query<{ id: string }>(
+        'SELECT id FROM inventory_supplies WHERE UPPER(sku) = UPPER($1) AND id != $2 LIMIT 1',
+        [sku, existing.id]
+      );
+      if (dup.length > 0) {
+        throw new Error(`Já existe outro insumo cadastrado com o SKU "${sku}".`);
+      }
+    }
+
+    const category =
+      params.category !== undefined && String(params.category).trim()
+        ? String(params.category).trim().slice(0, 40)
+        : existing.category;
+    const materialType =
+      params.materialType !== undefined
+        ? params.materialType
+          ? String(params.materialType).trim().slice(0, 40) || null
+          : null
+        : existing.material_type;
+    const colorName =
+      params.colorName !== undefined
+        ? params.colorName
+          ? String(params.colorName).trim().slice(0, 80) || null
+          : null
+        : existing.color_name;
+    const purchaseUnit =
+      params.purchaseUnit !== undefined && String(params.purchaseUnit).trim()
+        ? String(params.purchaseUnit).trim().slice(0, 24)
+        : existing.purchase_unit;
+    const consumptionUnit =
+      params.consumptionUnit !== undefined && String(params.consumptionUnit).trim()
+        ? String(params.consumptionUnit).trim().slice(0, 24)
+        : existing.consumption_unit;
+    const conversionFactor =
+      params.conversionFactor !== undefined
+        ? Math.max(1, Math.round(Number(params.conversionFactor) || 1))
+        : Number(existing.conversion_factor || 1);
+    const stockConsumptionUnits =
+      params.stockConsumptionUnits !== undefined
+        ? Math.max(0, Math.round(Number(params.stockConsumptionUnits) || 0))
+        : Number(existing.stock_consumption_units || 0);
+    const minThresholdUnits =
+      params.minThresholdUnits !== undefined
+        ? Math.max(0, Math.round(Number(params.minThresholdUnits) || 0))
+        : Number(existing.min_threshold_units || 0);
+    const costPerPurchaseUnitCents =
+      params.costPerPurchaseUnitCents !== undefined
+        ? Math.max(0, Math.round(Number(params.costPerPurchaseUnitCents) || 0))
+        : Number(existing.cost_per_purchase_unit_cents || 0);
+    const costPerConsumptionUnitCents = Number(
+      (costPerPurchaseUnitCents / conversionFactor).toFixed(4)
+    );
+    const supplierName =
+      params.supplierName !== undefined
+        ? params.supplierName
+          ? String(params.supplierName).trim().slice(0, 140) || null
+          : null
+        : existing.supplier_name;
+    const leadTimeDays =
+      params.leadTimeDays !== undefined
+        ? Math.max(0, Math.round(Number(params.leadTimeDays) || 0))
+        : Number(existing.lead_time_days ?? 5);
+
+    await tx.query(
+      `UPDATE inventory_supplies
+       SET sku = $1,
+           name = $2,
+           category = $3,
+           material_type = $4,
+           color_name = $5,
+           purchase_unit = $6,
+           consumption_unit = $7,
+           conversion_factor = $8,
+           stock_consumption_units = $9,
+           min_threshold_units = $10,
+           cost_per_purchase_unit_cents = $11,
+           cost_per_consumption_unit_cents = $12,
+           supplier_name = $13,
+           lead_time_days = $14,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $15`,
+      [
+        sku,
+        name.slice(0, 180),
+        category,
+        materialType,
+        colorName,
+        purchaseUnit,
+        consumptionUnit,
+        conversionFactor,
+        stockConsumptionUnits,
+        minThresholdUnits,
+        costPerPurchaseUnitCents,
+        costPerConsumptionUnitCents,
+        supplierName,
+        leadTimeDays,
+        existing.id,
+      ]
+    );
+
+    const prevStock = Number(existing.stock_consumption_units || 0);
+    const delta = stockConsumptionUnits - prevStock;
+    if (delta !== 0) {
+      await tx.query(
+        `INSERT INTO inventory_movements (
+          id, item_type, supply_id, from_location_id, to_location_id, movement_type, quantity, unit_cost_cents,
+          reference_type, reference_id, reason, actor_name
+        ) VALUES ($1,'supply',$2,$3,$4,'inventory_adjustment',$5,$6,'supply_edit',$7,$8,$9)`,
+        [
+          `mov-adj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          existing.id,
+          delta < 0 ? 'loc-factory' : null,
+          delta > 0 ? 'loc-factory' : null,
+          Math.abs(delta),
+          Math.round(costPerConsumptionUnitCents),
+          existing.id,
+          `Ajuste manual no insumo ${name}: ${prevStock} → ${stockConsumptionUnits} ${consumptionUnit} (${delta > 0 ? '+' : ''}${delta} ${consumptionUnit})`,
+          params.actorName || 'Admin RBS',
+        ]
+      );
+    }
+
+    const updated = await tx.query<SupplyRecord>(
+      'SELECT * FROM inventory_supplies WHERE id = $1 LIMIT 1',
+      [existing.id]
+    );
+
+    return { supply: updated[0] };
+  });
+}
+
+/**
+ * Deletes a supply from inventory_supplies. Historical references in movements/jobs keep NULL supply_id via FK ON DELETE SET NULL.
+ */
+export async function deleteSupply(
+  db: DatabaseAdapter,
+  params: {
+    supplyId: string;
+  }
+) {
+  return db.transaction(async (tx) => {
+    const existing = await tx.query<{ id: string; name: string }>(
+      'SELECT id, name FROM inventory_supplies WHERE id = $1 LIMIT 1',
+      [params.supplyId]
+    );
+    if (existing.length === 0) {
+      throw new Error('Insumo não encontrado para exclusão.');
+    }
+
+    await tx.query('DELETE FROM inventory_supplies WHERE id = $1', [params.supplyId]);
+
+    return { deletedSupplyId: existing[0].id, deletedSupplyName: existing[0].name };
   });
 }
 

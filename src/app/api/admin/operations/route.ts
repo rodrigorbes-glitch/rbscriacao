@@ -4,6 +4,9 @@ import { getDb } from '@/db';
 import { validateSessionFromCookie, SESSION_COOKIE_NAME } from '@/lib/auth';
 import {
   purchaseSupplyLot,
+  createSupply,
+  updateSupply,
+  deleteSupply,
   advanceProductionJobStage,
   recordProductionFailure,
   reconcileGatewayFee,
@@ -53,15 +56,89 @@ export async function POST(req: NextRequest) {
 
     switch (action) {
       case 'purchase_supply': {
+        const unitCostBrl =
+          body.unitPurchaseCostBrl !== undefined && body.unitPurchaseCostBrl !== ''
+            ? Number(body.unitPurchaseCostBrl)
+            : 0;
         const res = await purchaseSupplyLot(db, {
           supplyId: body.supplyId,
-          purchaseQty: Number(body.purchaseQty || 1),
-          unitPurchaseCostCents: Math.round(Number(body.unitPurchaseCostBrl || 120) * 100),
+          purchaseQty: Number(body.purchaseQty),
+          unitPurchaseCostCents: Math.round(unitCostBrl * 100),
           supplierName: body.supplierName,
           dueDate: body.dueDate,
           paidImmediately: Boolean(body.paidImmediately),
           actorName: session.name,
         });
+        await saveStateSnapshot(db);
+        return NextResponse.json({ success: true, ...res });
+      }
+
+      case 'create_supply': {
+        const unitCostBrl =
+          body.costPerPurchaseUnitBrl !== undefined && body.costPerPurchaseUnitBrl !== ''
+            ? Number(body.costPerPurchaseUnitBrl)
+            : 0;
+        const res = await createSupply(db, {
+          sku: body.sku,
+          name: body.name,
+          category: body.category,
+          materialType: body.materialType,
+          colorName: body.colorName,
+          purchaseUnit: body.purchaseUnit,
+          consumptionUnit: body.consumptionUnit,
+          conversionFactor: Number(body.conversionFactor),
+          stockConsumptionUnits: Number(body.stockConsumptionUnits ?? 0),
+          minThresholdUnits: Number(body.minThresholdUnits ?? 0),
+          costPerPurchaseUnitCents: Math.round(unitCostBrl * 100),
+          supplierName: body.supplierName,
+          leadTimeDays: body.leadTimeDays !== undefined ? Number(body.leadTimeDays) : 5,
+          actorName: session.name,
+        });
+        await saveStateSnapshot(db);
+        return NextResponse.json({ success: true, ...res });
+      }
+
+      case 'update_supply': {
+        if (!body.supplyId) {
+          return NextResponse.json({ error: 'ID do insumo é obrigatório.' }, { status: 400 });
+        }
+        const costPerPurchaseUnitCents =
+          body.costPerPurchaseUnitBrl !== undefined && body.costPerPurchaseUnitBrl !== ''
+            ? Math.round(Number(body.costPerPurchaseUnitBrl) * 100)
+            : undefined;
+        const res = await updateSupply(db, {
+          supplyId: body.supplyId,
+          sku: body.sku,
+          name: body.name,
+          category: body.category,
+          materialType: body.materialType,
+          colorName: body.colorName,
+          purchaseUnit: body.purchaseUnit,
+          consumptionUnit: body.consumptionUnit,
+          conversionFactor:
+            body.conversionFactor !== undefined ? Number(body.conversionFactor) : undefined,
+          stockConsumptionUnits:
+            body.stockConsumptionUnits !== undefined
+              ? Number(body.stockConsumptionUnits)
+              : undefined,
+          minThresholdUnits:
+            body.minThresholdUnits !== undefined ? Number(body.minThresholdUnits) : undefined,
+          costPerPurchaseUnitCents,
+          supplierName: body.supplierName,
+          leadTimeDays:
+            body.leadTimeDays !== undefined ? Number(body.leadTimeDays) : undefined,
+          actorName: session.name,
+        });
+        await saveStateSnapshot(db);
+        return NextResponse.json({ success: true, ...res });
+      }
+
+      case 'delete_supply': {
+        if (!body.supplyId) {
+          return NextResponse.json({ error: 'ID do insumo é obrigatório.' }, { status: 400 });
+        }
+        const res = await deleteSupply(db, { supplyId: body.supplyId });
+        await saveStateSnapshot(db);
         return NextResponse.json({ success: true, ...res });
       }
 

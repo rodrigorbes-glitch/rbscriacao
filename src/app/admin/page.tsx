@@ -225,28 +225,43 @@ export default async function AdminCockpitPage() {
           <section className="rounded-2xl border border-[#E6E2DA] bg-white p-6">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-semibold text-[#24232A]">
-                2. Alerta de estoque crítico (gramas)
+                2. Alerta de estoque crítico (insumos)
               </h2>
               <Link
                 href="/admin/estoque"
                 className="text-xs font-semibold text-[#563487] hover:underline"
               >
-                Registrar compra →
+                Gerenciar / comprar →
               </Link>
             </div>
             <div className="mt-3 space-y-2.5 text-xs">
-              {criticalSupplies.map((sup) => (
-                <div
-                  key={sup.id}
-                  className="rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-rose-950"
-                >
-                  <strong className="block text-[#24232A]">{sup.name}</strong>
-                  <span>
-                    Saldo atual: <strong>{formatGramsAndKg(sup.stock_consumption_units)}</strong>{' '}
-                    (Mínimo: {formatGramsAndKg(sup.min_threshold_units)})
-                  </span>
+              {criticalSupplies.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900">
+                  Todos os insumos cadastrados estão acima do estoque mínimo operacional.
                 </div>
-              ))}
+              ) : (
+                criticalSupplies.map((sup) => (
+                  <div
+                    key={sup.id}
+                    className="rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-rose-950"
+                  >
+                    <strong className="block text-[#24232A]">{sup.name}</strong>
+                    <span>
+                      Saldo atual:{' '}
+                      <strong>
+                        {sup.consumption_unit === 'g'
+                          ? formatGramsAndKg(sup.stock_consumption_units)
+                          : `${sup.stock_consumption_units.toLocaleString('pt-BR')} ${sup.consumption_unit}`}
+                      </strong>{' '}
+                      (Mínimo:{' '}
+                      {sup.consumption_unit === 'g'
+                        ? formatGramsAndKg(sup.min_threshold_units)
+                        : `${sup.min_threshold_units.toLocaleString('pt-BR')} ${sup.consumption_unit}`}
+                      )
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </section>
 

@@ -9,6 +9,9 @@ import {
 } from '../lib/cart-checkout';
 import {
   purchaseSupplyLot,
+  createSupply,
+  updateSupply,
+  deleteSupply,
   advanceProductionJobStage,
   recordProductionFailure,
   reconcileGatewayFee,
@@ -243,5 +246,89 @@ describe('RBS Criação v3 — Auditoria Matemática e Jornada Integrada de Pont
       },
       /Estoque insuficiente/
     );
+  });
+
+  it('5. CRUD Completo de Insumos: cadastrar novo insumo, bloquear SKU duplicado, editar com ajuste auditado, registrar compra e excluir', async () => {
+    const db = await createIsolatedTestDb();
+
+    // 5.1 Cadastrar novo insumo customizado (pacote -> un)
+    const { supply: created } = await createSupply(db, {
+      sku: 'INS-IMA-6X3-PCT',
+      name: 'Imã de Neodímio 6x3mm N35',
+      category: 'hardware',
+      materialType: 'Metal',
+      colorName: 'Níquel',
+      purchaseUnit: 'pacote',
+      consumptionUnit: 'un',
+      conversionFactor: 100,
+      stockConsumptionUnits: 50,
+      minThresholdUnits: 30,
+      costPerPurchaseUnitCents: 4500, // R$ 45,00 / pacote de 100 un
+      supplierName: 'Imã Brasil',
+      leadTimeDays: 3,
+      actorName: 'Admin Teste',
+    });
+
+    assert.equal(created.sku, 'INS-IMA-6X3-PCT');
+    assert.equal(Number(created.stock_consumption_units), 50);
+    assert.equal(Number(created.conversion_factor), 100);
+    assert.equal(Number(created.cost_per_consumption_unit_cents), 45);
+
+    // 5.2 Bloquear SKU duplicado
+    await assert.rejects(
+      async () => {
+        await createSupply(db, {
+          sku: 'ins-ima-6x3-pct',
+          name: 'Imã Duplicado',
+        });
+      },
+      /Já existe um insumo cadastrado com o SKU/
+    );
+
+    // 5.3 Editar insumo e ajustar saldo manualmente (+25 un -> 75 un)
+    const { supply: updated } = await updateSupply(db, {
+      supplyId: created.id,
+      name: 'Imã de Neodímio 6x3mm N52',
+      stockConsumptionUnits: 75,
+      minThresholdUnits: 40,
+      costPerPurchaseUnitCents: 5000,
+      actorName: 'Admin Teste',
+    });
+
+    assert.equal(updated.name, 'Imã de Neodímio 6x3mm N52');
+    assert.equal(Number(updated.stock_consumption_units), 75);
+    assert.equal(Number(updated.cost_per_consumption_unit_cents), 50);
+
+    // Verificar registro de ajuste no Kardex
+    const adjMovements = await db.query<{ movement_type: string; quantity: number }>(
+      `SELECT movement_type, quantity FROM inventory_movements WHERE supply_id = $1 ORDER BY created_at ASC`,
+      [created.id]
+    );
+    assert.equal(adjMovements.length, 2); // saldo inicial (50) + ajuste (+25)
+    assert.equal(adjMovements[1].movement_type, 'inventory_adjustment');
+    assert.equal(Number(adjMovements[1].quantity), 25);
+
+    // 5.4 Registrar compra de 2 pacotes (+200 un) no novo insumo
+    const purchaseRes = await purchaseSupplyLot(db, {
+      supplyId: created.id,
+      purchaseQty: 2,
+      unitPurchaseCostCents: 4800,
+      supplierName: 'Fornecedor Neodímio SP',
+      paidImmediately: true,
+      actorName: 'Admin Teste',
+    });
+
+    assert.equal(purchaseRes.addedConsumptionUnits, 200);
+    assert.equal(purchaseRes.newBalanceUnits, 275);
+    assert.equal(purchaseRes.consumptionUnit, 'un');
+
+    // 5.5 Excluir insumo (histórico do Kardex deve continuar preservado com supply_id = NULL)
+    const delRes = await deleteSupply(db, { supplyId: created.id });
+    assert.equal(delRes.deletedSupplyId, created.id);
+
+    const remaining = await db.query('SELECT id FROM inventory_supplies WHERE id = $1', [
+      created.id,
+    ]);
+    assert.equal(remaining.length, 0);
   });
 });

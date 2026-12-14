@@ -95,17 +95,19 @@ interface PersistentSnapshot {
     is_active: boolean;
   }>;
   products?: Array<any>;
+  supplies?: Array<any>;
 }
 
 /**
- * Captures all critical state (settings, users, passwords, custom products) into a JSON backup file
+ * Captures all critical state (settings, users, passwords, custom products, supplies) into a JSON backup file
  */
 export async function saveStateSnapshot(db: DatabaseAdapter): Promise<void> {
   try {
-    const [settingsRows, userRows, productRows] = await Promise.all([
+    const [settingsRows, userRows, productRows, supplyRows] = await Promise.all([
       db.query<{ key: string; value_json: string }>('SELECT key, value_json FROM store_settings'),
       db.query<any>('SELECT id, name, email, password_hash, role, phone, is_active FROM users'),
       db.query<any>('SELECT * FROM products'),
+      db.query<any>('SELECT * FROM inventory_supplies'),
     ]);
 
     const settingsMap: Record<string, string> = {};
@@ -118,6 +120,7 @@ export async function saveStateSnapshot(db: DatabaseAdapter): Promise<void> {
       storeSettings: settingsMap,
       users: userRows,
       products: productRows,
+      supplies: supplyRows,
     };
 
     const filePath = getStateBackupPath();
@@ -244,6 +247,58 @@ export async function restoreStateSnapshot(db: DatabaseAdapter): Promise<void> {
            VALUES ($1, $2, NULL, 'loc-expedition', $3, 0, 2)
            ON CONFLICT (id) DO UPDATE SET on_hand_qty = EXCLUDED.on_hand_qty`,
           [`bal-exp-${p.id}`, p.id, Number(p.stock_qty || 0)]
+        );
+      }
+    }
+
+    // 4. Restore Inventory Supplies
+    if (Array.isArray(snapshot.supplies) && snapshot.supplies.length > 0) {
+      for (const s of snapshot.supplies) {
+        await db.query(
+          `INSERT INTO inventory_supplies (
+            id, sku, name, category, material_type, color_name,
+            purchase_unit, consumption_unit, conversion_factor,
+            stock_consumption_units, reserved_consumption_units, min_threshold_units,
+            cost_per_purchase_unit_cents, cost_per_consumption_unit_cents,
+            supplier_name, lead_time_days, updated_at
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,CURRENT_TIMESTAMP
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            sku = EXCLUDED.sku,
+            name = EXCLUDED.name,
+            category = EXCLUDED.category,
+            material_type = EXCLUDED.material_type,
+            color_name = EXCLUDED.color_name,
+            purchase_unit = EXCLUDED.purchase_unit,
+            consumption_unit = EXCLUDED.consumption_unit,
+            conversion_factor = EXCLUDED.conversion_factor,
+            stock_consumption_units = EXCLUDED.stock_consumption_units,
+            reserved_consumption_units = EXCLUDED.reserved_consumption_units,
+            min_threshold_units = EXCLUDED.min_threshold_units,
+            cost_per_purchase_unit_cents = EXCLUDED.cost_per_purchase_unit_cents,
+            cost_per_consumption_unit_cents = EXCLUDED.cost_per_consumption_unit_cents,
+            supplier_name = EXCLUDED.supplier_name,
+            lead_time_days = EXCLUDED.lead_time_days,
+            updated_at = CURRENT_TIMESTAMP`,
+          [
+            s.id,
+            s.sku,
+            s.name,
+            s.category || 'filament',
+            s.material_type || null,
+            s.color_name || null,
+            s.purchase_unit || 'kg',
+            s.consumption_unit || 'g',
+            Number(s.conversion_factor || 1000),
+            Number(s.stock_consumption_units || 0),
+            Number(s.reserved_consumption_units || 0),
+            Number(s.min_threshold_units || 0),
+            Number(s.cost_per_purchase_unit_cents || 0),
+            Number(s.cost_per_consumption_unit_cents || 0),
+            s.supplier_name || null,
+            Number(s.lead_time_days ?? 5),
+          ]
         );
       }
     }

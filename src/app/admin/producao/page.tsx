@@ -1,6 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { Package } from 'lucide-react';
+import { Package, Boxes } from 'lucide-react';
 import { getDb } from '@/db';
 import { HelpBalloon } from '@/components/HelpBalloon';
 import { AdminKanbanClient, type KanbanJobDTO } from '@/components/AdminKanbanClient';
@@ -47,7 +47,14 @@ export default async function AdminProducaoKanbanPage() {
             Avance ordens entre as 6 etapas da fazenda de impressão. O consumo produtivo e eventuais falhas abatem gramas reais da bobina e alimentam o CMV.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/admin/estoque"
+            className="flex items-center gap-1.5 rounded-xl bg-[#563487] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#462970] transition shadow-2xs"
+          >
+            <Boxes className="h-4 w-4" />
+            <span>Estoque & Insumos</span>
+          </Link>
           <Link
             href="/admin/produtos"
             className="flex items-center gap-1.5 rounded-xl border border-[#563487] bg-white px-3.5 py-2 text-xs font-bold text-[#563487] hover:bg-[#F3EFFA] transition shadow-2xs"

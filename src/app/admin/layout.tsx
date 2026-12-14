@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   ShoppingBag,
   Boxes,
+  Kanban,
   Wallet,
   Megaphone,
   Handshake,
@@ -23,7 +24,8 @@ const ADMIN_NAV = [
   { href: '/admin', label: 'Visão Geral', icon: LayoutDashboard, exact: true },
   { href: '/admin/produtos', label: 'Produtos & Mídias', icon: Package },
   { href: '/admin/pedidos', label: 'Vendas', icon: ShoppingBag },
-  { href: '/admin/producao', label: 'Produção & Estoque', icon: Boxes },
+  { href: '/admin/producao', label: 'Produção 3D', icon: Kanban },
+  { href: '/admin/estoque', label: 'Estoque & Insumos', icon: Boxes },
   { href: '/admin/financeiro', label: 'Financeiro', icon: Wallet },
   { href: '/admin/marketing', label: 'Marketing', icon: Megaphone },
   { href: '/admin/parceiros', label: 'Parceiros', icon: Handshake },
@@ -179,6 +181,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             >
               <Package className="h-3.5 w-3.5" />
               <span>Produtos & Mídias</span>
+            </Link>
+            <Link
+              href="/admin/estoque"
+              className="hidden sm:flex items-center gap-1.5 rounded-xl border border-[#D5C6EC] bg-[#F3EFFA] px-3 py-1.5 text-xs font-semibold text-[#563487] transition hover:border-[#563487] hover:bg-[#EAE2F8]"
+            >
+              <Boxes className="h-3.5 w-3.5" />
+              <span>Estoque & Insumos</span>
             </Link>
             <Link
               href="/admin/precificador"
